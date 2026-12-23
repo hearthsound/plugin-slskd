@@ -2,13 +2,21 @@
 //!
 //! Soulseek only matches a peer whose file path contains every query term, so a
 //! query that carries the bracketed part of a title often matches nothing at
-//! all. The plugin widens in steps instead of guessing:
+//! all. A bracketed part or a trailing ` - ...` suffix that names a release of
+//! the same recording rather than a different recording (a remaster, a deluxe
+//! or anniversary edition, an album or single version, mono or stereo, and so
+//! on) is an edition tag; live, demo, acoustic, remix, mix, take, instrumental,
+//! radio edit and other version names are not, because they name a different
+//! recording. The plugin widens in steps instead of guessing:
 //!
-//! 1. `<artist> <title>`, then the same text with bracketed parts of the title
-//!    removed when that changes it;
-//! 2. only when step 1 produced nothing and the title has more than one word,
-//!    the bare `<title>`, keeping only the responses whose path names the
-//!    artist.
+//! 1. when the title carries an edition tag, `<artist> <title without edition
+//!    tags>`, then `<artist> <title>`, and then, when the clean title has more
+//!    than one word, the bare clean `<title>`, keeping only the responses whose
+//!    path names the artist;
+//! 2. otherwise, `<artist> <title>`, then the same text with bracketed parts
+//!    of the title removed when that changes it, and, only when the title has
+//!    more than one word, the bare `<title>`, keeping only the responses whose
+//!    path names the artist.
 //!
 //! A variant that produced candidates ends the search, so the server gets a
 //! complete candidate list as soon as one variant can supply it rather than
@@ -17,10 +25,13 @@
 //! the next one.
 //!
 //! An album query widens the same way, with the album artist and the album in
-//! place of the track: `<album-artist> <album>`, the album without its bracketed
-//! parts, then the bare album restricted to the paths that name the artist. Its
-//! candidates are peer folders rather than files, because a whole album lives in
-//! one folder and the server maps that folder's files to the album's tracks.
+//! place of the track: with an edition tag, `<album-artist> <album without
+//! edition tags>`, then `<album-artist> <album>`, then the bare clean album
+//! restricted to paths that name the artist; otherwise `<album-artist>
+//! <album>`, the album without its bracketed parts, then the bare album
+//! restricted to the paths that name the artist. Its candidates are peer
+//! folders rather than files, because a whole album lives in one folder and the
+//! server maps that folder's files to the album's tracks.
 //!
 //! Everything here is pure: it never touches the network, so it is unit-tested
 //! on the host target against captured response fixtures.
@@ -81,9 +92,12 @@ pub enum Kind {
 /// # Returns
 ///
 /// The search texts to try, in order. Every text keeps its punctuation and
-/// collapses only whitespace. The bare-title variant is added only when the
-/// title has more than one word, and a text that another variant already
-/// carries is not repeated.
+/// collapses only whitespace. When the title carries an edition tag, the title
+/// without the edition tags is searched first, then the full title, and, when
+/// the clean title has more than one word, the bare clean title. Otherwise the
+/// full title, the title without its bracketed parts and, when the title has
+/// more than one word, the bare full title are planned. A text that another
+/// variant already carries is not repeated.
 ///
 /// # Example
 ///
@@ -94,10 +108,33 @@ pub enum Kind {
 ///     Variant { text: "Windowlicker (Demo)", require_artist: Some("Aphex Twin") },
 /// ]
 /// ```
+///
+/// An edition tag is removed before the full title is tried:
+///
+/// ```text
+/// plan("Octopus's Garden (Remastered 2009)", "The Beatles") -> [
+///     Variant { text: "The Beatles Octopus's Garden", require_artist: None },
+///     Variant { text: "The Beatles Octopus's Garden (Remastered 2009)", require_artist: None },
+///     Variant { text: "Octopus's Garden", require_artist: Some("The Beatles") },
+/// ]
+/// ```
 pub fn plan(title: &str, artist: &str) -> Plan {
     let title = collapse(title);
     let artist = collapse(artist);
     let mut plan = Plan::new();
+    let (clean, tagged) = strip_edition_tags(&title);
+
+    if tagged {
+        push(&mut plan, join(&artist, &clean), None);
+        push(&mut plan, join(&artist, &title), None);
+
+        if words(&clean) > 1 {
+            let artist = (!artist.is_empty()).then(|| artist.clone());
+            push(&mut plan, clean, artist);
+        }
+
+        return plan;
+    }
 
     push(&mut plan, join(&artist, &title), None);
 
@@ -129,24 +166,38 @@ pub fn plan(title: &str, artist: &str) -> Plan {
 ///
 /// # Returns
 ///
-/// The search texts to try, in order: `<album-artist> <album>`, the same text
-/// with the bracketed parts of the album removed, and the bare album restricted
-/// to paths that name the artist. A text another variant already carries is not
-/// repeated, and no text is planned when the album is empty.
+/// The search texts to try, in order: with an edition tag, `<album-artist>
+/// <album without edition tags>`, then `<album-artist> <album>`, then the bare
+/// clean album restricted to paths that name the artist; otherwise
+/// `<album-artist> <album>`, the same text with the bracketed parts of the
+/// album removed, and the bare album restricted to paths that name the
+/// artist. A text another variant already carries is not repeated, and no text
+/// is planned when the album is empty.
 ///
 /// # Example
 ///
 /// ```text
 /// album_plan("OK Computer (Collector's Edition)", "Radiohead") -> [
-///     Variant { text: "Radiohead OK Computer (Collector's Edition)", require_artist: None },
 ///     Variant { text: "Radiohead OK Computer", require_artist: None },
-///     Variant { text: "OK Computer (Collector's Edition)", require_artist: Some("Radiohead") },
+///     Variant { text: "Radiohead OK Computer (Collector's Edition)", require_artist: None },
+///     Variant { text: "OK Computer", require_artist: Some("Radiohead") },
 /// ]
 /// ```
 pub fn album_plan(album: &str, album_artist: &str) -> Plan {
     let album = collapse(album);
     let artist = collapse(album_artist);
     let mut plan = Plan::new();
+    let (clean, tagged) = strip_edition_tags(&album);
+
+    if tagged {
+        push(&mut plan, join(&artist, &clean), None);
+        push(&mut plan, join(&artist, &album), None);
+
+        let artist = (!artist.is_empty()).then(|| artist.clone());
+        push(&mut plan, clean, artist);
+
+        return plan;
+    }
 
     push(&mut plan, join(&artist, &album), None);
 
@@ -689,6 +740,201 @@ fn strip_brackets(title: &str) -> String {
     collapse(&stripped)
 }
 
+/// Returns whether a bracketed part or dash suffix names an edition of the
+/// same recording rather than a different recording.
+///
+/// # Parameters
+///
+/// - `text`: the content inside a bracket or after a trailing ` - `.
+///
+/// # Returns
+///
+/// `true` for a remaster, an album, single, LP, mono or stereo version, mono
+/// or stereo, a deluxe, expanded, anniversary, special or collector's edition,
+/// a bonus track, explicit or clean. `false` for a live take, demo, acoustic
+/// recording, remix, plain mix, take, instrumental, edit, other version names
+/// and credits, which name a different recording or another performer.
+fn is_edition_tag(text: &str) -> bool {
+    let normalized: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|character| !matches!(character, '\'' | '\u{2019}'))
+        .collect();
+    let tokens: Vec<&str> = normalized
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+
+    if tokens.is_empty() {
+        return false;
+    }
+
+    if tokens.iter().any(|token| is_remaster(token)) {
+        return tokens.iter().all(|token| {
+            is_remaster(token)
+                || is_year(token)
+                || is_ordinal(token)
+                || matches!(
+                    *token,
+                    "digital"
+                        | "stereo"
+                        | "mono"
+                        | "mix"
+                        | "version"
+                        | "edition"
+                        | "album"
+                        | "single"
+                        | "lp"
+                        | "deluxe"
+                        | "expanded"
+                        | "anniversary"
+                        | "special"
+                        | "bonus"
+                        | "track"
+                        | "explicit"
+                        | "clean"
+                        | "collector"
+                        | "collectors"
+                )
+        });
+    }
+
+    let core: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|token| !is_year(token))
+        .collect();
+
+    match core.as_slice() {
+        ["mono"] | ["stereo"] | ["explicit"] | ["clean"] | ["deluxe"] => true,
+        ["album" | "single" | "lp" | "mono" | "stereo", "version"]
+        | ["deluxe", "edition" | "version"]
+        | ["expanded", "edition"]
+        | ["special", "edition"]
+        | ["bonus", "track"]
+        | ["collector" | "collectors", "edition"]
+        | ["anniversary", "edition"] => true,
+        [ordinal, "anniversary", "edition"] if is_ordinal(ordinal) => true,
+        _ => false,
+    }
+}
+
+/// Returns whether a word is a remaster tag.
+///
+/// # Parameters
+///
+/// - `token`: a lower-cased token of an edition tag.
+///
+/// # Returns
+///
+/// `true` for `remaster` and `remastered`.
+fn is_remaster(token: &str) -> bool {
+    matches!(token, "remaster" | "remastered")
+}
+
+/// Returns whether a token is a four-digit year.
+///
+/// # Parameters
+///
+/// - `token`: a lower-cased token of an edition tag.
+///
+/// # Returns
+///
+/// `true` for four ASCII digits.
+fn is_year(token: &str) -> bool {
+    token.len() == 4 && token.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Returns whether a token is a numeric ordinal such as `25th`.
+///
+/// # Parameters
+///
+/// - `token`: a lower-cased token of an edition tag.
+///
+/// # Returns
+///
+/// `true` when the token is digits followed by `st`, `nd`, `rd` or `th`.
+fn is_ordinal(token: &str) -> bool {
+    let digits = token.trim_end_matches(|character: char| character.is_ascii_alphabetic());
+    let suffix = &token[digits.len()..];
+
+    !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && matches!(suffix, "st" | "nd" | "rd" | "th")
+}
+
+/// Removes the edition tags of a title and reports whether it had any.
+///
+/// # Parameters
+///
+/// - `title`: the title, whitespace already collapsed.
+///
+/// # Returns
+///
+/// The title without its edition-tagged brackets and trailing ` - ...` suffix,
+/// whitespace collapsed again, and whether at least one edition tag was
+/// removed. Bracketed parts that are not edition tags stay in the clean title.
+fn strip_edition_tags(title: &str) -> (String, bool) {
+    let characters: Vec<char> = title.chars().collect();
+    let mut cleaned = String::with_capacity(title.len());
+    let mut tagged = false;
+    let mut index = 0;
+
+    while index < characters.len() {
+        let character = characters[index];
+
+        if matches!(character, '(' | '[' | '{') {
+            let mut depth = 1u32;
+            let mut end = index + 1;
+
+            while end < characters.len() && depth > 0 {
+                match characters[end] {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+
+            if depth == 0 {
+                let content: String = characters[index + 1..end - 1].iter().collect();
+                if is_edition_tag(&content) {
+                    tagged = true;
+                } else {
+                    cleaned.extend(&characters[index..end]);
+                }
+                index = end;
+            } else {
+                let content: String = characters[index + 1..].iter().collect();
+                if is_edition_tag(&content) {
+                    tagged = true;
+                } else {
+                    cleaned.extend(&characters[index..]);
+                }
+                break;
+            }
+        } else {
+            cleaned.push(character);
+            index += 1;
+        }
+    }
+
+    loop {
+        let trimmed = cleaned.trim_end();
+        let Some(index) = trimmed.rfind(" - ") else {
+            break;
+        };
+        let suffix = &trimmed[index + 3..];
+        if !is_edition_tag(suffix) {
+            break;
+        }
+        tagged = true;
+        cleaned.truncate(index);
+    }
+
+    (collapse(&cleaned), tagged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,6 +1001,169 @@ mod tests {
     }
 
     #[test]
+    fn strips_edition_tags_before_the_full_title() {
+        for (title, artist, clean) in [
+            (
+                "Octopus's Garden (Remastered 2009)",
+                "The Beatles",
+                "Octopus's Garden",
+            ),
+            (
+                "Blitzkrieg Bop (2016 Remaster)",
+                "Ramones",
+                "Blitzkrieg Bop",
+            ),
+            (
+                "Teen Age Riot (Album Version)",
+                "Sonic Youth",
+                "Teen Age Riot",
+            ),
+        ] {
+            let plan = plan(title, artist);
+
+            assert_eq!(plan.len(), 3, "{plan:?}");
+            assert_eq!(plan[0].text, format!("{artist} {clean}"));
+            assert_eq!(plan[0].require_artist, None);
+            assert_eq!(plan[1].text, format!("{artist} {title}"));
+            assert_eq!(plan[1].require_artist, None);
+            assert_eq!(plan[2].text, clean);
+            assert_eq!(plan[2].require_artist.as_deref(), Some(artist));
+        }
+    }
+
+    #[test]
+    fn strips_a_trailing_dash_edition_tag() {
+        let plan = plan("Here Comes the Sun - Remastered 2009", "The Beatles");
+
+        assert_eq!(
+            plan.iter()
+                .map(|variant| variant.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "The Beatles Here Comes the Sun",
+                "The Beatles Here Comes the Sun - Remastered 2009",
+                "Here Comes the Sun",
+            ]
+        );
+        assert_eq!(plan[2].require_artist.as_deref(), Some("The Beatles"));
+    }
+
+    #[test]
+    fn keeps_the_order_for_a_live_bracket() {
+        let plan = plan("Windowlicker (Live at the BBC)", "Aphex Twin");
+
+        assert_eq!(
+            plan.iter()
+                .map(|variant| variant.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Aphex Twin Windowlicker (Live at the BBC)",
+                "Aphex Twin Windowlicker",
+                "Windowlicker (Live at the BBC)",
+            ]
+        );
+        assert_eq!(plan[2].require_artist.as_deref(), Some("Aphex Twin"));
+    }
+
+    #[test]
+    fn keeps_the_order_for_a_plain_mix() {
+        let plan = plan("Windowlicker (2019 Mix)", "Aphex Twin");
+
+        assert_eq!(
+            plan.iter()
+                .map(|variant| variant.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Aphex Twin Windowlicker (2019 Mix)",
+                "Aphex Twin Windowlicker",
+                "Windowlicker (2019 Mix)",
+            ]
+        );
+        assert_eq!(plan[2].require_artist.as_deref(), Some("Aphex Twin"));
+    }
+
+    #[test]
+    fn omits_the_bare_clean_title_when_it_is_one_word() {
+        let plan = plan("Windowlicker (Remastered 2009)", "Aphex Twin");
+
+        assert_eq!(
+            plan.iter()
+                .map(|variant| variant.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Aphex Twin Windowlicker",
+                "Aphex Twin Windowlicker (Remastered 2009)",
+            ]
+        );
+    }
+
+    #[test]
+    fn strips_only_the_edition_tag_brackets() {
+        let plan = plan("Song (Live) (Remastered 2009)", "Artist");
+
+        assert_eq!(
+            plan.iter()
+                .map(|variant| variant.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Artist Song (Live)",
+                "Artist Song (Live) (Remastered 2009)",
+                "Song (Live)",
+            ]
+        );
+        assert_eq!(plan[2].require_artist.as_deref(), Some("Artist"));
+    }
+
+    #[test]
+    fn classifies_edition_tags() {
+        for tag in [
+            "Remastered 2009",
+            "2016 Remaster",
+            "Album Version",
+            "Deluxe Edition",
+            "Collector's Edition",
+            "Collectors Edition",
+            "25th Anniversary Edition",
+            "2009 Stereo Remaster",
+            "Digital Remaster",
+            "Mono",
+            "Stereo",
+            "Mono Version",
+            "Stereo Version",
+            "LP Version",
+            "Single Version",
+            "Special Edition",
+            "Expanded Edition",
+            "Bonus Track",
+            "Explicit",
+            "Clean",
+            "2011 Deluxe Edition",
+            "Remastered Version",
+        ] {
+            assert!(is_edition_tag(tag), "{tag}");
+        }
+
+        for tag in [
+            "Live at the BBC",
+            "Demo",
+            "Acoustic",
+            "Remix",
+            "Song Remix",
+            "2019 Mix",
+            "Take 5",
+            "Instrumental",
+            "Radio Edit",
+            "Edit",
+            "Feat. Someone",
+            "Remastered Live",
+            "Solo Version",
+            "Collector's Edition Live",
+        ] {
+            assert!(!is_edition_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
     fn strips_every_bracket_flavour() {
         assert_eq!(strip_brackets("Song [Live] {Remastered} (2001)"), "Song");
         assert_eq!(strip_brackets("Song (Live"), "Song");
@@ -804,14 +1213,50 @@ mod tests {
                 .map(|variant| variant.text.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "Radiohead OK Computer (Collector's Edition)",
                 "Radiohead OK Computer",
-                "OK Computer (Collector's Edition)",
+                "Radiohead OK Computer (Collector's Edition)",
+                "OK Computer",
             ]
         );
         assert_eq!(plan[0].require_artist, None);
         assert_eq!(plan[1].require_artist, None);
         assert_eq!(plan[2].require_artist.as_deref(), Some("Radiohead"));
+    }
+
+    #[test]
+    fn strips_an_album_edition_tag_before_the_full_album() {
+        let plan = album_plan("Abbey Road (Deluxe Edition)", "The Beatles");
+
+        assert_eq!(
+            plan.iter()
+                .map(|variant| variant.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "The Beatles Abbey Road",
+                "The Beatles Abbey Road (Deluxe Edition)",
+                "Abbey Road",
+            ]
+        );
+        assert_eq!(plan[0].require_artist, None);
+        assert_eq!(plan[1].require_artist, None);
+        assert_eq!(plan[2].require_artist.as_deref(), Some("The Beatles"));
+    }
+
+    #[test]
+    fn keeps_the_order_for_an_album_with_a_non_edition_bracket() {
+        let plan = album_plan("Roman Candle (Live)", "Elliott Smith");
+
+        assert_eq!(
+            plan.iter()
+                .map(|variant| variant.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Elliott Smith Roman Candle (Live)",
+                "Elliott Smith Roman Candle",
+                "Roman Candle (Live)",
+            ]
+        );
+        assert_eq!(plan[2].require_artist.as_deref(), Some("Elliott Smith"));
     }
 
     #[test]
@@ -849,18 +1294,14 @@ mod tests {
             Kind::Album,
         );
 
+        assert_eq!(progress.variant().unwrap().text, "Radiohead OK Computer");
         assert_eq!(
-            progress.variant().unwrap().text,
+            progress.advance(false).unwrap().text,
             "Radiohead OK Computer (Remastered)"
         );
-        assert_eq!(
-            progress.advance(false).unwrap().text,
-            "Radiohead OK Computer"
-        );
-        assert_eq!(
-            progress.advance(false).unwrap().text,
-            "OK Computer (Remastered)"
-        );
+        let clean = progress.advance(false).unwrap().clone();
+        assert_eq!(clean.text, "OK Computer");
+        assert_eq!(clean.require_artist.as_deref(), Some("Radiohead"));
         assert!(progress.advance(false).is_none());
         assert!(progress.done);
     }

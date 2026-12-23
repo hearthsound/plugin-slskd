@@ -104,16 +104,27 @@ requests, and the server already bounds how many searches run at once.
   slskd holds them in memory. The plugin polls `isComplete` and then reads the
   responses, and deletes each search it has read so slskd keeps no search rows
   for it.
-- A query widens in steps. It first asks for `<artist> <title>`, then for the
-  same text with bracketed parts of the title removed, and only when neither
-  produced a candidate and the title has more than one word does it ask for the
-  bare title and keep the responses whose path names the artist. Soulseek only
-  matches peers whose file path contains every query term, which is why the
-  plugin keeps punctuation, collapses only whitespace, and widens in that order.
-- An album query widens the same way around the album: `<album-artist> <album>`,
-  then that text with the bracketed parts of the album removed, then the bare
-  album keeping only the files whose path names the album artist. A step runs
-  only when the step before it produced no candidate.
+- A query widens in steps. When the title carries an edition tag (a bracketed
+  part or trailing ` - ...` suffix naming the same recording's release, such as
+  `(Remastered 2009)`, `(2016 Remaster)`, `(Album Version)`, `(Deluxe Edition)`
+  or `Collector's Edition`), it first asks for `<artist> <title without the
+  edition tags>`, then for `<artist> <title>`, and when the clean title has
+  more than one word for the bare clean title keeping only the responses whose
+  path names the artist. Otherwise it first asks for `<artist> <title>`, then
+  for the same text with bracketed parts of the title removed, and only when
+  neither produced a candidate and the title has more than one word does it ask
+  for the bare title and keep the responses whose path names the artist.
+  Tags that name a different recording, such as live, demo, acoustic, remix,
+  mix or take, are not edition tags. Soulseek only matches peers whose file path
+  contains every query term, which is why the plugin keeps punctuation, collapses
+  only whitespace, and widens in that order.
+- An album query widens the same way around the album. With an edition tag it
+  first asks for `<album-artist> <album without the edition tags>`, then
+  `<album-artist> <album>`, then the bare clean album keeping only the files
+  whose path names the album artist; otherwise `<album-artist> <album>`, then
+  that text with the bracketed parts of the album removed, then the bare album
+  keeping only the files whose path names the album artist. A step runs only
+  when the step before it produced no candidate.
 - An album candidate is a peer folder: its title is the folder's name, its path
   is the remote directory and its files are every audio file of that folder,
   without a `track-index`. The server decides which file is which track, and
