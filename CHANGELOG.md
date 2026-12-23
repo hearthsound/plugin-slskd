@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+### Changed
+
+- Tracks and albums whose title carries remaster or edition tags are searched
+  without those tags first, so remastered and deluxe releases are found.
+
 ## [0.3.0] - 2026-10-25
 
 ### Added
@@ -80,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A CI workflow that formats, lints, tests, builds, checks and packs the
   plugin, and uploads the archive.
 
-[Unreleased]: https://github.com/hearthsound/plugin-slskd/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/hearthsound/plugin-slskd/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/hearthsound/plugin-slskd/releases/tag/v0.3.1
 [0.3.0]: https://github.com/hearthsound/plugin-slskd/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hearthsound/plugin-slskd/releases/tag/v0.2.0
 [0.1.1]: https://github.com/hearthsound/plugin-slskd/releases/tag/v0.1.1
